@@ -1,0 +1,275 @@
+// Prisma Schema for Splitz - Payment Splitting App
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============== ENUMS ==============
+enum SplitType {
+  EQUAL
+  PERCENTAGE
+  EXACT
+  SHARES
+}
+
+enum TransactionStatus {
+  PENDING
+  SETTLED
+  CANCELLED
+  DECLINED
+}
+
+enum PaymentMethod {
+  UPI
+  BANK_TRANSFER
+  WALLET
+  CASH
+}
+
+enum NotificationType {
+  SPLIT_REQUEST
+  PAYMENT_RECEIVED
+  PAYMENT_REMINDER
+  GROUP_INVITE
+  SETTLEMENT
+}
+
+// ============== MODELS ==============
+model User {
+  id            String   @id @default(uuid())
+  phone         String   @unique
+  email         String?  @unique
+  username      String   @unique
+  displayName   String
+  avatarUrl     String?
+  upiId         String?
+  password      String   @default("password") // Default password for now
+  
+  // OTP & Verification
+  phoneOtpVerified Boolean @default(false)
+  emailOtpVerified Boolean @default(false)
+  lastOtpSentAt DateTime?
+  lastOtpVerifiedAt DateTime?
+  
+  // Balances
+  totalOwed     Float    @default(0) // Money others owe this user
+  totalOwing    Float    @default(0) // Money this user owes others
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  groups            GroupMember[]
+  createdGroups     Group[]           @relation("GroupCreator")
+  expensesCreated   Expense[]         @relation("ExpenseCreator")
+  expensesPaidFor   Expense[]         @relation("ExpensePayer")
+  splitsPaying      Split[]
+  transactionsSent  Transaction[]     @relation("TransactionSender")
+  transactionsRecv  Transaction[]     @relation("TransactionReceiver")
+  notifications     Notification[]
+  friendsInitiated  Friendship[]      @relation("FriendInitiator")
+  friendsReceived   Friendship[]      @relation("FriendReceiver")
+  activities        Activity[]
+
+  @@index([phone])
+  @@index([username])
+}
+
+model Friendship {
+  id        String   @id @default(uuid())
+  
+  userId    String
+  friendId  String
+  
+  user      User     @relation("FriendInitiator", fields: [userId], references: [id], onDelete: Cascade)
+  friend    User     @relation("FriendReceiver", fields: [friendId], references: [id], onDelete: Cascade)
+  
+  balance   Float    @default(0) // Positive = friend owes user, Negative = user owes friend
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, friendId])
+  @@index([userId])
+  @@index([friendId])
+}
+
+model Group {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  avatarUrl   String?
+  emoji       String   @default("👥")
+  
+  creatorId   String
+  creator     User     @relation("GroupCreator", fields: [creatorId], references: [id])
+  
+  simplifyDebts Boolean @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  members     GroupMember[]
+  expenses    Expense[]
+  activities  Activity[]
+
+  @@index([creatorId])
+}
+
+model GroupMember {
+  id        String   @id @default(uuid())
+  
+  groupId   String
+  userId    String
+  
+  group     Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  balance   Float    @default(0) // Balance within this group
+  isAdmin   Boolean  @default(false)
+  
+  joinedAt  DateTime @default(now())
+
+  @@unique([groupId, userId])
+  @@index([groupId])
+  @@index([userId])
+}
+
+model Expense {
+  id          String      @id @default(uuid())
+  description String
+  amount      Float
+  currency    String      @default("INR")
+  
+  // Category & metadata
+  category    String      @default("general")
+  emoji       String      @default("💸")
+  notes       String?
+  receiptUrl  String?
+  
+  // Split configuration
+  splitType   SplitType   @default(EQUAL)
+  
+  // Who created and who paid
+  creatorId   String
+  payerId     String
+  creator     User        @relation("ExpenseCreator", fields: [creatorId], references: [id])
+  payer       User        @relation("ExpensePayer", fields: [payerId], references: [id])
+  
+  // Optional group association
+  groupId     String?
+  group       Group?      @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  // Relations
+  splits      Split[]
+  activities  Activity[]
+
+  @@index([creatorId])
+  @@index([payerId])
+  @@index([groupId])
+  @@index([createdAt])
+}
+
+model Split {
+  id          String            @id @default(uuid())
+  
+  expenseId   String
+  userId      String
+  
+  expense     Expense           @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  amount      Float             // Amount this user owes
+  percentage  Float?            // If percentage split
+  shares      Int?              // If shares split
+  
+  status      TransactionStatus @default(PENDING)
+  settledAt   DateTime?
+  
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([expenseId, userId])
+  @@index([expenseId])
+  @@index([userId])
+  @@index([status])
+}
+
+model Transaction {
+  id            String            @id @default(uuid())
+  
+  senderId      String
+  receiverId    String
+  
+  sender        User              @relation("TransactionSender", fields: [senderId], references: [id])
+  receiver      User              @relation("TransactionReceiver", fields: [receiverId], references: [id])
+  
+  amount        Float
+  currency      String            @default("INR")
+  
+  method        PaymentMethod     @default(UPI)
+  status        TransactionStatus @default(PENDING)
+  
+  note          String?
+  referenceId   String?           // UPI reference, etc.
+  
+  createdAt     DateTime          @default(now())
+  settledAt     DateTime?
+
+  @@index([senderId])
+  @@index([receiverId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?            // Additional data like expenseId, groupId, etc.
+  
+  isRead    Boolean          @default(false)
+  
+  createdAt DateTime         @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+model Activity {
+  id          String   @id @default(uuid())
+  
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  action      String   // e.g., "created_expense", "settled_split", "joined_group"
+  description String
+  
+  // Optional references
+  expenseId   String?
+  expense     Expense? @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  
+  groupId     String?
+  group       Group?   @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  
+  metadata    Json?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+}
